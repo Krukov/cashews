@@ -42,6 +42,7 @@ from cashews._typing import Key, Value
 from cashews.backends.memory import Memory
 
 from . import Redis
+from .client import _close_client
 
 
 class _EmptyCopy:
@@ -351,7 +352,7 @@ class BcastClientSide(Redis):
             del self._listen_task
             self._listen_task = None
         if self._listen_client is not None:
-            await self._listen_client.close()
+            await _close_client(self._listen_client)
             await self._listen_client.connection_pool.disconnect()
             self._listen_client = None
         await super().close()

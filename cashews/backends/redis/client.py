@@ -22,6 +22,11 @@ _redis_connection_errors = (
 )
 
 
+async def _close_client(client: _Redis | _RedisCluster) -> None:
+    close = getattr(client, "aclose", None) or client.close
+    await close()
+
+
 class Redis(_Redis):
     async def execute_command(self, command, *args: Any, **kwargs: Any):
         try:
