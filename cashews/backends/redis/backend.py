@@ -12,7 +12,7 @@ from cashews._typing import Key, Value
 from cashews.backends.interface import Backend
 from cashews.serialize import DEFAULT_SERIALIZER, Serializer
 
-from .client import Redis, RedisCluster, SafePipeline, SafeRedis, SafeRedisCluster
+from .client import Redis, RedisCluster, SafePipeline, SafeRedis, SafeRedisCluster, _close_client
 
 _UNLOCK = """
 if redis.call("GET", KEYS[1]) == ARGV[1] then
@@ -415,7 +415,7 @@ class _Redis(Backend):
 
     async def close(self):
         if self.__is_init and self._client:
-            await self._client.close()
+            await _close_client(self._client)
             if not self._is_cluster:
                 await self._client.connection_pool.disconnect()
         self.__is_init = False
