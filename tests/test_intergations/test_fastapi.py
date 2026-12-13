@@ -205,6 +205,55 @@ def test_cache_etag_early(client_with_middleware, app, cache):
         assert bool(re.search(r'^"[a-f0-9]+"$', etag))
 
 
+def test_cache_etag_after_invalidate(client_with_middleware, app, cache):
+    from cashews.contrib.fastapi import CacheEtagMiddleware
+
+    @app.get("/to_cache")
+    @cache(ttl="10s", key="to_cache")
+    async def rand():
+        return str(random()).encode()
+
+    @app.post("/to_cache")
+    async def update():
+        await cache.delete("to_cache")
+
+    with client_with_middleware(CacheEtagMiddleware, cache_instance=cache) as client:
+        response = client.get("/to_cache")
+        etag = response.headers["ETag"]
+
+        client.post("/to_cache")
+
+        response2 = client.get("/to_cache", headers={"If-None-Match": etag})
+        assert response2.status_code == 200
+        assert response2.content != response.content
+        assert response2.headers["ETag"] != etag
+
+
+def test_cache_etag_after_invalidate_and_recache(client_with_middleware, app, cache):
+    from cashews.contrib.fastapi import CacheEtagMiddleware
+
+    @app.get("/to_cache")
+    @cache(ttl="10s", key="to_cache")
+    async def rand():
+        return str(random()).encode()
+
+    @app.post("/to_cache")
+    async def update():
+        await cache.delete("to_cache")
+
+    with client_with_middleware(CacheEtagMiddleware, cache_instance=cache) as client:
+        response = client.get("/to_cache")
+        etag = response.headers["ETag"]
+
+        client.post("/to_cache")
+        fresh = client.get("/to_cache")
+
+        response2 = client.get("/to_cache", headers={"If-None-Match": etag})
+        assert response2.status_code == 200
+        assert response2.content == fresh.content
+        assert response2.headers["ETag"] == fresh.headers["ETag"] != etag
+
+
 def test_cache_etag_streaming_response(client_with_middleware, app, cache):
     from starlette.responses import StreamingResponse
 

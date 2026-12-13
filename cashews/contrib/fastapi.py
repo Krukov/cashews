@@ -138,7 +138,7 @@ class CacheEtagMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
         request_etag = request.headers.get(_IF_NOT_MATCH_HEADER)
         request_etag = request_etag.replace('"', "") if request_etag else None
-        if request_etag and await self._cache.exists(self._get_etag_key(request_etag)):
+        if request_etag and await self._is_etag_fresh(request_etag):
             return Response(status_code=304)
 
         used_key: None | str = None
@@ -184,8 +184,24 @@ class CacheEtagMiddleware(BaseHTTPMiddleware):
             # the body of a streaming response is not available without consuming its iterator
             return None
         etag = _get_etag(_data)
-        await self._cache.set(self._get_etag_key(etag), True, expire=expire)
+        await self._cache.set(self._get_etag_key(etag), key, expire=expire)
         return etag
+
+    async def _is_etag_fresh(self, etag: str) -> bool:
+        # The etag record holds the key of the cached response. The etag only
+        # matches while that key still holds the same response, so it stops
+        # matching once the response is deleted, invalidated or replaced.
+        key = await self._cache.get(self._get_etag_key(etag))
+        if not isinstance(key, str):
+            return False
+        data = await self._cache.get(key, default=_MISSING)
+        if data is _MISSING:
+            return False
+        if _is_early_cache(data):
+            data = data[1]  # type: ignore[index]
+        if isinstance(data, StreamingResponse):
+            return False
+        return _get_etag(data) == etag
 
     def _get_etag_key(self, etag: str) -> str:
         return f"{self._prefix}:etag:{etag}"
