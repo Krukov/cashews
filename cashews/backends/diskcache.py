@@ -122,7 +122,8 @@ class DiskCache(Backend):
         # FanoutCache does not implement iterkeys
         keys = iter(self._cache) if self._sharded else self._cache.iterkeys()
         for key in keys:
-            if regexp.fullmatch(key):
+            # the iteration includes expired items, the membership test does not
+            if regexp.fullmatch(key) and key in self._cache:
                 yield key
 
     async def get_bits(self, key: Key, *indexes: int, size: int = 1) -> tuple[int, ...]:
