@@ -222,6 +222,20 @@ async def test_get_match(cache: Cache):
     assert len(match) == 0
 
 
+async def test_scan_and_get_match_after_expire_before_cleanup(backend_factory):
+    cache = backend_factory(Memory)  # not initialized: no background cleanup of expired keys
+    await cache.set("key:lapsed", "value", expire=0.01)
+    await cache.set("key:live", "value", expire=10)
+    await asyncio.sleep(0.02)
+
+    assert [key async for key in cache.scan("key:*")] == ["key:live"]
+
+    await cache.set("key:lapsed", "value", expire=0.01)
+    await asyncio.sleep(0.02)
+
+    assert [pair async for pair in cache.get_match("key:*")] == [("key:live", "value")]
+
+
 async def test_set_lock_unlock(cache: Cache):
     await cache.set_lock("lock", "lock", 10)
     assert await cache.is_locked("lock")
