@@ -36,14 +36,19 @@ _STR_TO_DELTA = {
 def _ttl_from_str(ttl: str) -> int:
     result = 0
     mul = ""
+    has_unit = False
     for char in ttl.strip().lower():
         if char.isdigit():
             mul += char
         elif char in _STR_TO_DELTA:
             result += int(mul) * int(_STR_TO_DELTA[char].total_seconds())
             mul = ""
+            has_unit = True
         else:
             raise ValueError(f"ttl '{ttl}' has wrong string representation")
-    if mul != "" and not result:
-        return int(mul)
-    return result
+    if mul == "":
+        return result
+    if has_unit:
+        # a number without a unit is seconds only when it is the whole string
+        raise ValueError(f"ttl '{ttl}' has wrong string representation")
+    return int(mul)
