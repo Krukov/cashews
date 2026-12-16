@@ -5,10 +5,11 @@ import contextlib
 import time
 
 import pytest
-import redis
 
 from cashews import Cache
 from cashews.backends.memory import Memory
+
+redis = pytest.importorskip("redis")
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.redis]
 
