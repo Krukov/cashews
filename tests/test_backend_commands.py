@@ -354,3 +354,14 @@ async def test_set_after_expire_before_cleanup(backend_factory):
     await cache.set("live", "value", expire=10)
     assert not await cache.set("live", "new", exist=False)
     assert await cache.get("live") == "value"
+
+
+async def test_get_expire_after_expire_before_cleanup(backend_factory):
+    cache = backend_factory(Memory)  # not initialized: no background cleanup of expired keys
+    await cache.set("key", "value", expire=0.01)
+    await asyncio.sleep(0.02)
+
+    assert await cache.get_expire("key") == NOT_EXIST
+
+    await cache.set("live", "value", expire=10)
+    assert await cache.get_expire("live") == 10
