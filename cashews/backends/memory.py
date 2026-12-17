@@ -113,7 +113,9 @@ class Memory(Backend):
         regexp = re.compile(pattern)
         for key in dict(self.store):
             if regexp.fullmatch(key):
-                yield key
+                await self._delete_expired(key)
+                if key in self.store:
+                    yield key
 
     async def incr(self, key: Key, value: int = 1, expire: float | None = None) -> int:
         value += int(await self._get(key, 0))
