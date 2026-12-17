@@ -182,8 +182,6 @@ Also, it is a good choice for client side local storage.
 
 You can setup disk cache with [Cache parameters](https://grantjenks.com/docs/diskcache/api.html#diskcache.diskcache.DEFAULT_SETTINGS)
 
-** Warning ** `cache.scan` and `cache.get_match` does not work with this storage (works only if shards are disabled)
-
 ** Warning ** Be careful with the [default settings](https://grantjenks.com/docs/diskcache/api.html#diskcache.diskcache.DEFAULT_SETTINGS) as they contain parameters such as `size_limit`
 
 ```python
