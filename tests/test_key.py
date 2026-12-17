@@ -225,3 +225,9 @@ def test_get_key_template_error():
 )
 def test_ttl_to_seconds(ttl, expect):
     assert ttl_to_seconds(ttl) == expect
+
+
+@pytest.mark.parametrize("ttl", ("1h30", "5m5", "1.5h", "1h 30m"))
+def test_ttl_to_seconds_wrong_string(ttl):
+    with pytest.raises(ValueError):
+        ttl_to_seconds(ttl)
