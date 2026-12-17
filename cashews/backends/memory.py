@@ -166,6 +166,7 @@ class Memory(Backend):
         self._set(key, value, timeout)
 
     async def get_expire(self, key: Key) -> int:
+        await self._delete_expired(key)
         if key not in self.store:
             return NOT_EXIST
         expire_at, _ = self.store[key]
