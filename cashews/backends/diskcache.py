@@ -144,8 +144,9 @@ class DiskCache(Backend):
         return await self._run_in_executor(self._incr, key, value, expire)
 
     def _incr(self, key: Key, value: int = 1, expire: float | None = None) -> int:
+        created = not self._exists(key)
         res = self._cache.incr(key, delta=value, retry=True)
-        if res == 1 and expire:
+        if created and expire:
             self._cache.touch(key, expire)
         return res
 

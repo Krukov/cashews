@@ -116,8 +116,12 @@ class Memory(Backend):
                 yield key
 
     async def incr(self, key: Key, value: int = 1, expire: float | None = None) -> int:
-        value += int(await self._get(key, 0))
-        _expire = None if value != 1 else expire
+        current = await self._get(key, default=_missed)
+        if current is _missed:
+            _expire = expire
+        else:
+            value += int(current)
+            _expire = None
         self._set(key=key, value=value, expire=_expire)
         return value
 
