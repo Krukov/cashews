@@ -76,6 +76,14 @@ async def test_incr_expire(cache: Cache):
     assert await cache.get_expire("key") == 10
 
 
+async def test_incr_expire_with_value(cache: Cache):
+    assert await cache.incr("key", 5, expire=10) == 5
+    assert await cache.get_expire("key") == 10
+    # A later increment does not restart the expiry window.
+    assert await cache.incr("key", 5, expire=100) == 10
+    assert await cache.get_expire("key") <= 10
+
+
 async def test_set_get_many(cache: Cache):
     await cache.set("key", VALUE)
     assert await cache.get_many("key", "no_exists") == (VALUE, None)

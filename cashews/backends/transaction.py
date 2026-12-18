@@ -82,8 +82,9 @@ class TransactionBackend(Backend):
 
     async def incr(self, key: Key, value: int = 1, expire: float | None = None) -> int:
         if not await self._local_cache.exists(key) and key not in self._to_delete:
-            current = await self._backend.get(key, 0)
-            await self._local_cache.set(key, current)
+            current = await self._backend.get(key, _empty)
+            if current is not _empty:
+                await self._local_cache.set(key, current)
         self._to_delete.discard(key)
         return await self._local_cache.incr(key, value, expire=expire)
 

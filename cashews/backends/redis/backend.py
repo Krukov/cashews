@@ -34,8 +34,9 @@ end
 return current_count
 """
 _INCR_EXPIRE = """
+local exists = redis.call("EXISTS", KEYS[1])
 local current_count = redis.call("INCRBY", KEYS[1], ARGV[1])
-if current_count == 1 then
+if exists == 0 then
     redis.call("PEXPIRE", KEYS[1], ARGV[2])
 end
 return current_count
