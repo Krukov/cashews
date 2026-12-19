@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import secrets
 from collections.abc import Sequence
 from contextlib import AbstractContextManager, nullcontext
 from contextvars import ContextVar
@@ -130,9 +131,19 @@ def _get_max_age(cache_control_value: str) -> int | None:
 
 
 class CacheEtagMiddleware(BaseHTTPMiddleware):
-    def __init__(self, app: ASGIApp, cache_instance: Cache = cache, prefix: str = PREFIX):
+    def __init__(
+        self,
+        app: ASGIApp,
+        cache_instance: Cache = cache,
+        prefix: str = PREFIX,
+        etag_secret: str | bytes | None = None,
+    ):
         self._cache = cache_instance
         self._prefix = prefix
+        if isinstance(etag_secret, str):
+            etag_secret = etag_secret.encode()
+        # the etag is keyed so that a client can't compute the etag of a response it guesses
+        self._etag_secret = blake2s(etag_secret).digest() if etag_secret else secrets.token_bytes(blake2s.MAX_KEY_SIZE)
         super().__init__(app)
 
     async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
@@ -183,7 +194,7 @@ class CacheEtagMiddleware(BaseHTTPMiddleware):
         if expire < 0 or isinstance(_data, StreamingResponse):
             # the body of a streaming response is not available without consuming its iterator
             return None
-        etag = _get_etag(_data)
+        etag = _get_etag(_data, self._etag_secret)
         await self._cache.set(self._get_etag_key(etag), True, expire=expire)
         return etag
 
@@ -191,10 +202,10 @@ class CacheEtagMiddleware(BaseHTTPMiddleware):
         return f"{self._prefix}:etag:{etag}"
 
 
-def _get_etag(cached_data: Any) -> str:
+def _get_etag(cached_data: Any, secret: bytes) -> str:
     if not isinstance(cached_data, bytes):
         cached_data = cached_data.body if isinstance(cached_data, Response) else DEFAULT_PICKLER.dumps(cached_data)
-    return blake2s(cached_data).hexdigest()
+    return blake2s(cached_data, key=secret).hexdigest()
 
 
 def _is_early_cache(data: Any) -> bool:

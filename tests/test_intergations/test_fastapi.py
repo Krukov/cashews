@@ -237,6 +237,73 @@ def test_cache_etag_streaming_response(client_with_middleware, app, cache):
         assert cached.content == b"abc"
 
 
+def test_cache_etag_of_a_guessed_body(client_with_middleware, app, cache):
+    from hashlib import blake2s
+
+    from fastapi import Header
+    from starlette.responses import JSONResponse
+
+    from cashews.contrib.fastapi import CacheEtagMiddleware
+
+    salaries = {"ceo": 10000000, "user": 50000}
+
+    @app.get("/users/me")
+    @cache(ttl="10s", key="users:me:{x_user}")
+    async def me(x_user: str = Header()):
+        return JSONResponse({"email": f"{x_user}@example.com", "salary": salaries[x_user]})
+
+    def guessed_etag(salary: int) -> str:
+        return blake2s(JSONResponse({"email": "ceo@example.com", "salary": salary}).body).hexdigest()
+
+    with client_with_middleware(CacheEtagMiddleware, cache_instance=cache) as client:
+        assert client.get("/users/me", headers={"x-user": "ceo"}).status_code == 200
+
+        # another user sends the hash of a guessed response of the ceo as If-None-Match
+        responses = {
+            salary: client.get("/users/me", headers={"x-user": "user", "If-None-Match": guessed_etag(salary)})
+            for salary in (5000000, 10000000)
+        }
+        assert {salary: response.status_code for salary, response in responses.items()} == {
+            5000000: 200,
+            10000000: 200,
+        }
+        assert responses[10000000].json() == {"email": "user@example.com", "salary": 50000}
+        assert client.get("/", headers={"If-None-Match": guessed_etag(10000000)}).status_code == 200
+
+
+@pytest.mark.parametrize("etag_secret", [None, "secret"])
+def test_cache_etag_secret_of_workers(cache, etag_secret):
+    from fastapi import FastAPI
+    from starlette.testclient import TestClient
+
+    from cashews.contrib.fastapi import CacheEtagMiddleware
+
+    def worker():
+        @asynccontextmanager
+        async def lifespan(app: FastAPI):
+            yield
+            await cache.close()
+
+        app = FastAPI(lifespan=lifespan)
+
+        @app.get("/to_cache")
+        @cache(ttl="10s", key="to_cache")
+        async def rand():
+            return str(random()).encode()
+
+        kwargs = {"etag_secret": etag_secret} if etag_secret else {}
+        app.add_middleware(CacheEtagMiddleware, cache_instance=cache, **kwargs)
+        return TestClient(app)
+
+    with worker() as client:
+        response = client.get("/to_cache")
+    with worker() as client:
+        response2 = client.get("/to_cache")
+
+    assert response.content == response2.content
+    assert (response.headers["ETag"] == response2.headers["ETag"]) is (etag_secret is not None)
+
+
 @pytest.fixture(name="app_with_cache_control")
 def _app_with_cache_control(cache, app):
     from cashews.contrib.fastapi import CacheRequestControlMiddleware, cache_control_ttl
