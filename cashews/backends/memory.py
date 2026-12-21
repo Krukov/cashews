@@ -97,7 +97,7 @@ class Memory(Backend):
         for key in keys:
             val = await self._get(key, default=default)
             if isinstance(val, Bitarray):
-                continue
+                val = default
             values.append(val)
         return tuple(values)
 
