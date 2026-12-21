@@ -87,6 +87,12 @@ async def test_diff_types_get_many(cache: Cache):
     assert await cache.get_many("key", "key2") == (1, None)
 
 
+async def test_diff_types_get_many_keeps_order(cache: Cache):
+    await cache.incr_bits("key", 0)
+    await cache.set("key2", VALUE)
+    assert await cache.get_many("key", "key2", "key3") == (None, VALUE, None)
+
+
 async def test_set_exist(cache: Cache):
     assert await cache.set("key", "value")
     assert await cache.set("key", VALUE, exist=True)
