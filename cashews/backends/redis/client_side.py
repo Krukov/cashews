@@ -222,13 +222,17 @@ class BcastClientSide(Redis):
         expire: float | None = None,
         exist: bool | None = None,
     ) -> bool:
-        await self._local_cache.set(key, value, expire, exist)
+        if exist is None:
+            await self._local_cache.set(key, value, expire)
         await self._mark_as_recently_updated(key)
         _set = await super().set(self._add_prefix(key), value, expire, exist)
         if _set:
             await self._local_cache.set(key, value, expire)
         else:
             await self._recently_update.delete(key)
+            if exist is not None:
+                # the local replica may disagree with redis about the key, so read it from redis next time
+                await self._local_cache.delete(key)
         return _set
 
     async def set_many(self, pairs: Mapping[Key, Value], expire: float | None = None):

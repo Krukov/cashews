@@ -125,6 +125,54 @@ async def test_rewrite_bcast(create_cache):
     await cachef.close()
 
 
+async def test_set_not_exist_rejected_by_redis(create_cache):
+    winner = await create_cache(Memory())
+    loser_local = Memory()
+    loser = await create_cache(loser_local)
+
+    assert await winner.set("key", "real", exist=False)
+    await asyncio.sleep(0.1)  # skip init signal about invalidation
+
+    assert not await loser.set("key", "rejected", exist=False)
+    assert await loser_local.get("key") is None
+    assert await loser.get("key") == "real"
+    assert await winner.get("key") == "real"
+
+    await loser.close()
+    await winner.close()
+
+
+async def test_set_not_exist_rejected_with_local_miss(create_cache):
+    from cashews.backends.redis.client_side import _empty_in_redis
+
+    winner = await create_cache(Memory())
+    loser_local = Memory()
+    loser = await create_cache(loser_local)
+
+    assert await winner.set("key", "real")
+    await asyncio.sleep(0.1)  # skip init signal about invalidation
+    await loser_local.set("key", _empty_in_redis)  # the invalidation has not been processed yet
+
+    assert not await loser.set("key", "rejected", exist=False)
+    assert await loser.get("key") == "real"
+
+    await loser.close()
+    await winner.close()
+
+
+async def test_set_exist_rejected_by_redis(create_cache):
+    local = Memory()
+    cache = await create_cache(local)
+    await asyncio.sleep(0.1)  # skip init signal about invalidation
+    await local.set("key", "stale")  # the key is already gone from redis
+
+    assert not await cache.set("key", "rejected", exist=True)
+    assert await local.get("key") is None
+    assert await cache.get("key") is None
+
+    await cache.close()
+
+
 async def test_simple_cmd_bcast_many(create_cache):
     from cashews.backends.redis.client_side import _empty_in_redis
 
