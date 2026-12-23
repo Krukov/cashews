@@ -1073,6 +1073,14 @@ You may find a few middlewares useful that can help you to control a cache in yo
 > cache.setup(..., prefix="fastapi:")
 > ```
 
+`CacheEtagMiddleware` makes the Etag a keyed hash of the response, so a client can't compute the Etag of a response it guesses.
+By default the key is random and made when the app starts, so each process has its own. If several processes (workers)
+share one cache, pass the same `etag_secret` to each of them, so they give the same Etag for the same response:
+
+```python
+app.add_middleware(CacheEtagMiddleware, etag_secret=os.environ["ETAG_SECRET"])
+```
+
 Example:
 
 ```python
