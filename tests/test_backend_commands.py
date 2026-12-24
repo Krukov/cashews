@@ -200,6 +200,41 @@ async def test_scan(cache: Cache):
     assert set(keys) == {"pref:test:test", "pref:value:test", "pref:-:test", "pref:*:test"}
 
 
+@pytest.mark.diskcache
+async def test_diskcache_scan_with_shards(backend_factory, tmp_path):
+    from cashews.backends.diskcache import DiskCache
+
+    cache = backend_factory(DiskCache, directory=str(tmp_path), shards=2)
+    await cache.init()
+    await cache.set_many({f"pref:{i}": f"value{i}" for i in range(10)})
+    await cache.set("other", "value")
+
+    assert {key async for key in cache.scan("pref:*")} == {f"pref:{i}" for i in range(10)}
+    assert {pair async for pair in cache.get_match("pref:*")} == {(f"pref:{i}", f"value{i}") for i in range(10)}
+
+    await cache.delete_match("pref:*")
+
+    assert await cache.get_many(*[f"pref:{i}" for i in range(10)]) == (None,) * 10
+    assert await cache.get("other") == "value"
+    await cache.close()
+
+
+@pytest.mark.diskcache
+@pytest.mark.parametrize("shards", (0, 2))
+async def test_diskcache_scan_and_get_match_after_expire(backend_factory, tmp_path, shards):
+    from cashews.backends.diskcache import DiskCache
+
+    cache = backend_factory(DiskCache, directory=str(tmp_path), shards=shards)
+    await cache.init()
+    await cache.set("key:lapsed", "value", expire=0.01)
+    await cache.set("key:live", "value", expire=10)
+    await asyncio.sleep(0.05)
+
+    assert [key async for key in cache.scan("key:*")] == ["key:live"]
+    assert [pair async for pair in cache.get_match("key:*")] == [("key:live", "value")]
+    await cache.close()
+
+
 async def test_get_match(cache: Cache):
     await cache.set("pref:test:test", VALUE)
     await cache.set("pref:value:test", b"value2")

@@ -113,15 +113,17 @@ class DiskCache(Backend):
         return key in self._cache
 
     async def scan(self, pattern: str, batch_size: int = 100) -> AsyncIterator[Value]:
-        if not self._sharded:
-            for key in await self._run_in_executor(self._scan, pattern):
-                yield key
+        for key in await self._run_in_executor(self._scan, pattern):
+            yield key
 
     def _scan(self, pattern: str) -> Value:
         pattern = pattern.replace("*", ".*")
         regexp = re.compile(pattern)
-        for key in self._cache.iterkeys():
-            if regexp.fullmatch(key):
+        # FanoutCache does not implement iterkeys
+        keys = iter(self._cache) if self._sharded else self._cache.iterkeys()
+        for key in keys:
+            # the iteration includes expired items, the membership test does not
+            if regexp.fullmatch(key) and key in self._cache:
                 yield key
 
     async def get_bits(self, key: Key, *indexes: int, size: int = 1) -> tuple[int, ...]:
@@ -179,8 +181,6 @@ class DiskCache(Backend):
             self._cache.delete(key)
 
     async def get_match(self, pattern: str, batch_size: int = 100) -> AsyncIterator[tuple[Key, Value]]:
-        if self._sharded:
-            return
         for key in await self._run_in_executor(self._scan, pattern):
             value = await self.get(key)
             if isinstance(value, Bitarray):
