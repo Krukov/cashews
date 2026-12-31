@@ -7,7 +7,14 @@ from functools import partial, wraps
 from typing import TYPE_CHECKING
 
 from cashews.backends.interface import _BackendInterface
-from cashews.key import get_cache_key, get_cache_key_template
+from cashews.key import (
+    _apply_key_prefix,
+    _attach_shared_key_caller,
+    _can_prepend_prefix,
+    _get_shared_key_caller,
+    get_cache_key,
+    get_cache_key_template,
+)
 from cashews.ttl import ttl_to_seconds
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -42,7 +49,19 @@ def locked(
         _key_template = get_cache_key_template(func, key=key, prefix=prefix)
         if inspect.isasyncgenfunction(func):
             return _asyncgen_lock(func, backend, ttl, _key_template, wait, check_interval)
-        return _coroutine_lock(func, backend, ttl, _key_template, wait, check_interval)
+        _base_template = ""
+        if _can_prepend_prefix(prefix):
+            _base_template = _key_template if not prefix else get_cache_key_template(func, key=key)
+        return _coroutine_lock(
+            func,
+            backend,
+            ttl,
+            _key_template,
+            wait,
+            check_interval,
+            base_template=_base_template,
+            prefix=prefix,
+        )
 
     return _decor
 
@@ -54,13 +73,31 @@ def _coroutine_lock(
     key_template: KeyOrTemplate,
     wait: bool,
     check_interval: float,
+    base_template: KeyOrTemplate = "",
+    prefix: str = "",
 ) -> DecoratedFunc:
+    inner_caller = _get_shared_key_caller(func, base_template)
+
+    async def _call_with_base_key(base_key, args, kwargs):
+        _ttl = ttl_to_seconds(ttl, *args, **kwargs, with_callable=True)
+        _cache_key = _apply_key_prefix(base_key, prefix)
+        async with backend.lock(_cache_key, _ttl, wait=wait, check_interval=check_interval):
+            if inner_caller is not None:
+                return await inner_caller(base_key, args, kwargs)
+            return await func(*args, **kwargs)
+
     @wraps(func)
     async def _wrap(*args, **kwargs):
+        if inner_caller is not None:
+            _base_key = get_cache_key(func, base_template, args, kwargs)
+            return await _call_with_base_key(_base_key, args, kwargs)
         _ttl = ttl_to_seconds(ttl, *args, **kwargs, with_callable=True)
         _cache_key = get_cache_key(func, key_template, args, kwargs)
         async with backend.lock(_cache_key, _ttl, wait=wait, check_interval=check_interval):
             return await func(*args, **kwargs)
+
+    if base_template:
+        _attach_shared_key_caller(_wrap, base_template, _call_with_base_key)
 
     return _wrap  # type: ignore[return-value]
 
@@ -92,19 +129,26 @@ def thunder_protection(
 
     def _decor(func: DecoratedFunc) -> DecoratedFunc:
         _key_template = get_cache_key_template(func, key=key)
+        inner_caller = _get_shared_key_caller(func, _key_template)
 
         def done_callback(_key: Key, _: asyncio.Task):
             del tasks[_key]
 
-        @wraps(func)
-        async def _wrapper(*args, **kwargs):
-            _key = get_cache_key(func, _key_template, args, kwargs)
+        async def _call_with_base_key(_key, args, kwargs):
             if _key in tasks:
                 return await tasks[_key]
-            task = asyncio.create_task(func(*args, **kwargs))
+            coro = inner_caller(_key, args, kwargs) if inner_caller is not None else func(*args, **kwargs)
+            task = asyncio.create_task(coro)
             tasks[_key] = task
             task.add_done_callback(partial(done_callback, _key))
             return await task
+
+        @wraps(func)
+        async def _wrapper(*args, **kwargs):
+            _key = get_cache_key(func, _key_template, args, kwargs)
+            return await _call_with_base_key(_key, args, kwargs)
+
+        _attach_shared_key_caller(_wrapper, _key_template, _call_with_base_key)
 
         return _wrapper  # type: ignore[return-value]
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import inspect
+import weakref
 from collections.abc import Callable, Container, Iterable
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any
@@ -9,7 +10,13 @@ from .exceptions import WrongKeyError
 from .formatter import default_format, default_formatter
 
 if TYPE_CHECKING:  # pragma: no cover
+    from collections.abc import Coroutine
+
     from ._typing import Key, KeyOrTemplate, KeyTemplate
+
+    SharedKeyCaller = Callable[[Key, tuple[Any, ...], dict[str, Any]], Coroutine[Any, Any, Any]]
+
+_SHARED_KEY_ATTR = "_cashews_shared_key"
 
 _KWARGS = "__kwargs__"
 _ARGS = "__args__"
@@ -169,6 +176,58 @@ def _get_call_values(func: Callable, args: Args, kwargs: Kwargs):
         else:
             result[_name] = _value
     return result
+
+
+def _can_prepend_prefix(prefix: str | None) -> bool:
+    if not prefix:
+        return True
+    return isinstance(prefix, str) and "{" not in prefix and "}" not in prefix
+
+
+def _apply_key_prefix(key: Key, prefix: str | None) -> Key:
+    if prefix:
+        return f"{prefix}:{key}"
+    return key
+
+
+def _attach_shared_key_caller(
+    wrapper: Callable[..., Any],
+    base_template: KeyOrTemplate,
+    caller: SharedKeyCaller,
+) -> None:
+    if base_template:
+        setattr(wrapper, _SHARED_KEY_ATTR, (weakref.ref(wrapper), base_template, caller))
+
+
+def _get_shared_key_info(func: Callable[..., Any]) -> tuple[KeyOrTemplate, SharedKeyCaller] | None:
+    func_dict = getattr(func, "__dict__", None)
+    if isinstance(func_dict, dict):
+        shared = func_dict.get(_SHARED_KEY_ATTR)
+    else:
+        shared = getattr(func, _SHARED_KEY_ATTR, None)
+    if not isinstance(shared, tuple) or len(shared) != 3:
+        return None
+    owner_ref, base_template, caller = shared
+    if (
+        isinstance(owner_ref, weakref.ReferenceType)
+        and owner_ref() is func
+        and isinstance(base_template, str)
+        and callable(caller)
+    ):
+        return base_template, caller
+    return None
+
+
+def _get_shared_key_caller(
+    func: Callable[..., Any],
+    base_template: KeyOrTemplate,
+) -> SharedKeyCaller | None:
+    if not base_template:
+        return None
+    shared = _get_shared_key_info(func)
+    if shared is not None and shared[0] == base_template:
+        return shared[1]
+    return None
 
 
 def noself(decor_func):

@@ -4,7 +4,13 @@ from collections.abc import Callable
 from functools import wraps
 from typing import TYPE_CHECKING
 
-from cashews.key import get_cache_key, get_cache_key_template
+from cashews.key import (
+    _apply_key_prefix,
+    _attach_shared_key_caller,
+    _can_prepend_prefix,
+    get_cache_key,
+    get_cache_key_template,
+)
 from cashews.ttl import ttl_to_seconds
 
 from ._exception import RaiseException, return_or_raise
@@ -40,13 +46,14 @@ def cache(
 
     def _decor(func: DecoratedFunc) -> DecoratedFunc:
         _key_template = get_cache_key_template(func, key=key, prefix=prefix)
+        _base_template = ""
+        if _can_prepend_prefix(prefix):
+            _base_template = _key_template if not prefix else get_cache_key_template(func, key=key)
         for tag in tags:
             backend.register_tag(tag, _key_template)
 
-        @wraps(func)
-        async def _wrap(*args, **kwargs):
+        async def _call_with_cache_key(_cache_key, args, kwargs):
             _tags = [get_cache_key(func, tag, args, kwargs) for tag in tags]
-            _cache_key = get_cache_key(func, _key_template, args, kwargs)
 
             cached = await backend.get(_cache_key, default=_empty)
             if cached is not _empty:
@@ -75,6 +82,21 @@ def cache(
             if _exc:
                 raise _exc
             return result
+
+        @wraps(func)
+        async def _wrap(*args, **kwargs):
+            _cache_key = get_cache_key(func, _key_template, args, kwargs)
+            return await _call_with_cache_key(_cache_key, args, kwargs)
+
+        if _base_template:
+            if prefix:
+
+                async def _call_with_base_key(base_key, args, kwargs):
+                    return await _call_with_cache_key(_apply_key_prefix(base_key, prefix), args, kwargs)
+
+                _attach_shared_key_caller(_wrap, _base_template, _call_with_base_key)
+            else:
+                _attach_shared_key_caller(_wrap, _base_template, _call_with_cache_key)
 
         return _wrap  # type: ignore[return-value]
 
