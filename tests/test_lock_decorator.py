@@ -1,10 +1,14 @@
 import asyncio
+from contextlib import AsyncExitStack
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
-from cashews import decorators
+from cashews import Cache, decorators
 from cashews.backends.memory import Memory
+from cashews.exceptions import LockedError
+from cashews.serialize import Serializer
 
 
 async def test_lock_cache_parallel(cache):
@@ -102,3 +106,65 @@ async def test_thunder_protection():
         await asyncio.gather(*[func() for _ in range(10)])
 
     assert mock.call_count == 2
+
+
+async def test_expired_memory_lock_does_not_release_new_owner(monkeypatch):
+    now = 100.0
+    monkeypatch.setattr("cashews.backends.memory.time", SimpleNamespace(time=lambda: now))
+    cache = Cache()
+    cache.setup("mem://?check_interval=0")
+    try:
+        async with AsyncExitStack() as expired:
+            await expired.enter_async_context(cache.lock("lock", expire=1, wait=False))
+            now += 2
+            async with cache.lock("lock", expire=10, wait=False):
+                await expired.aclose()
+                assert await cache.is_locked("lock")
+                with pytest.raises(LockedError):
+                    async with cache.lock("lock", expire=10, wait=False):
+                        pytest.fail("A third caller should not acquire the replacement lock")
+            assert not await cache.is_locked("lock")
+    finally:
+        await cache.close()
+
+
+async def test_memory_unlock_with_wrong_value():
+    cache = Cache()
+    cache.setup("mem://?check_interval=0")
+    try:
+        assert await cache.set_lock("lock", "owner", expire=10)
+        assert not await cache.unlock("lock", "non-owner")
+        assert await cache.is_locked("lock")
+        assert await cache.unlock("lock", "owner")
+        assert not await cache.unlock("lock", "owner")
+    finally:
+        await cache.close()
+
+
+async def test_memory_unlock_does_not_remove_replacement_during_decode(monkeypatch):
+    now = 100.0
+    monkeypatch.setattr("cashews.backends.memory.time", SimpleNamespace(time=lambda: now))
+    decoding = asyncio.Event()
+    resume_decode = asyncio.Event()
+
+    class WaitingSerializer(Serializer):
+        async def decode(self, backend, key, value, default):
+            if value == "old":
+                decoding.set()
+                await resume_decode.wait()
+            return await super().decode(backend, key, value, default)
+
+    backend = Memory(check_interval=0, serializer=WaitingSerializer())
+    assert await backend.set_lock("lock", "old", expire=1)
+    unlock_task = asyncio.create_task(backend.unlock("lock", "old"))
+    try:
+        await asyncio.sleep(0)
+        assert decoding.is_set()
+        now += 2
+        assert await backend.set_lock("lock", "new", expire=10)
+    finally:
+        resume_decode.set()
+        unlock_result = await unlock_task
+    assert not unlock_result
+    assert await backend.is_locked("lock")
+    assert await backend.unlock("lock", "new")
