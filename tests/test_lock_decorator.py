@@ -1,10 +1,12 @@
 import asyncio
-from unittest.mock import Mock
+import importlib
+from unittest.mock import ANY, Mock
 
 import pytest
 
-from cashews import decorators
+from cashews import Cache, decorators
 from cashews.backends.memory import Memory
+from cashews.key import get_cache_key as _orig_get_cache_key
 
 
 async def test_lock_cache_parallel(cache):
@@ -102,3 +104,121 @@ async def test_thunder_protection():
         await asyncio.gather(*[func() for _ in range(10)])
 
     assert mock.call_count == 2
+
+
+def _spy_get_cache_key(monkeypatch):
+    rendered = []
+
+    def spy(*args, **kwargs):
+        result = _orig_get_cache_key(*args, **kwargs)
+        rendered.append(result)
+        return result
+
+    locked_module = importlib.import_module("cashews.decorators.locked")
+    simple_module = importlib.import_module("cashews.decorators.cache.simple")
+    monkeypatch.setattr("cashews.key.get_cache_key", spy)
+    monkeypatch.setattr(locked_module, "get_cache_key", spy)
+    monkeypatch.setattr(simple_module, "get_cache_key", spy)
+    return rendered
+
+
+@pytest.mark.parametrize("protected", (True, False))
+async def test_locked_and_cache_stacked_same_template_renders_once(cache, target, monkeypatch, protected):
+    rendered = _spy_get_cache_key(monkeypatch)
+    calls = Mock()
+
+    @cache.locked(ttl=5, key="test:{item}")
+    @cache(ttl=5, key="test:{item}", protected=protected)
+    async def func(item):
+        calls(item)
+        return f"val:{item}"
+
+    assert await func(42) == "val:42"
+    assert rendered == ["test:42"]
+    assert calls.call_count == 1
+    target.set_lock.assert_called_once_with(key="locked:test:42", value=ANY, expire=5)
+    target.set.assert_called_once_with(key="test:42", value="val:42", expire=5, exist=None)
+
+    rendered.clear()
+    target.reset_mock()
+
+    assert await func(42) == "val:42"
+    assert rendered == ["test:42"]
+    assert calls.call_count == 1
+    target.set_lock.assert_called_once_with(key="locked:test:42", value=ANY, expire=5)
+    target.get.assert_called_once_with(key="test:42", default=ANY)
+    target.set.assert_not_called()
+
+
+async def test_locked_and_cache_custom_templates_unchanged(cache, target, monkeypatch):
+    rendered = _spy_get_cache_key(monkeypatch)
+
+    @cache.locked(ttl=5, key="custom_lock:{item}")
+    @cache(ttl=5, key="test:{item}", protected=False)
+    async def func(item):
+        return f"val:{item}"
+
+    assert await func(42) == "val:42"
+    assert rendered == ["locked:custom_lock:42", "test:42"]
+    target.set_lock.assert_called_once_with(key="locked:custom_lock:42", value=ANY, expire=5)
+    target.set.assert_called_once_with(key="test:42", value="val:42", expire=5, exist=None)
+
+
+async def test_thunder_locked_cache_memory_stack_counts_and_distinct_keys(monkeypatch):
+    rendered = _spy_get_cache_key(monkeypatch)
+    backend = Memory()
+    await backend.init()
+    wrapped_backend = Mock(wraps=backend, is_full_disable=False)
+    local_cache = Cache()
+    local_cache._add_backend(wrapped_backend)
+    calls = []
+
+    try:
+
+        @decorators.thunder_protection(key="test:{base_key}")
+        @decorators.locked(local_cache, ttl=5, key="test:{base_key}")
+        @decorators.cache(local_cache, ttl=5, key="test:{base_key}")
+        async def func(base_key):
+            calls.append(base_key)
+            await asyncio.sleep(0.01)
+            return f"val:{base_key}"
+
+        assert await func(base_key=42) == "val:42"
+        assert rendered == ["test:42"]
+        assert calls == [42]
+        wrapped_backend.set_lock.assert_called_once_with(key="lock:test:42", value=ANY, expire=5)
+        wrapped_backend.set.assert_called_once_with(key="test:42", value="val:42", expire=5, exist=None)
+
+        rendered.clear()
+        wrapped_backend.reset_mock()
+
+        assert await func(base_key=42) == "val:42"
+        assert rendered == ["test:42"]
+        assert calls == [42]
+        wrapped_backend.set_lock.assert_called_once_with(key="lock:test:42", value=ANY, expire=5)
+
+        rendered.clear()
+        calls.clear()
+        same_results = await asyncio.gather(*(func(base_key=77) for _ in range(4)))
+        assert same_results == ["val:77"] * 4
+        assert calls == [77]
+        assert rendered == ["test:77"] * 4
+
+        rendered.clear()
+        calls.clear()
+        results = await asyncio.gather(*(func(base_key=i) for i in range(4)))
+        assert results == [f"val:{i}" for i in range(4)]
+        assert sorted(calls) == [0, 1, 2, 3]
+        assert sorted(rendered) == [f"test:{i}" for i in range(4)]
+
+        rendered.clear()
+
+        @decorators.thunder_protection(key="tp:{item}")
+        @decorators.locked(wrapped_backend, ttl=5, key="lk:{item}")
+        async def mismatched(item):
+            return item
+
+        assert await mismatched(9) == 9
+        assert rendered == ["tp:9", "lock:lk:9"]
+    finally:
+        await backend.close()

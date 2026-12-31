@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 from cashews import decorators, validation
 from cashews.cache_condition import get_cache_condition
+from cashews.key import _attach_shared_key_caller, _get_shared_key_info
 from cashews.ttl import ttl_to_seconds
 
 from .time_condition import create_time_condition
@@ -14,10 +15,6 @@ from .wrapper import Wrapper
 if TYPE_CHECKING:  # pragma: no cover
     from cashews._typing import TTL, AsyncCallable_T, CacheCondition, DecoratedFunc, Exceptions, KeyOrTemplate, Tags
     from cashews.decorators.bloom import IntOrPair
-
-
-def _skip_thunder_protection(func: DecoratedFunc) -> DecoratedFunc:
-    return func
 
 
 class DecoratorsWrapper(Wrapper):
@@ -50,26 +47,35 @@ class DecoratorsWrapper(Wrapper):
                 decor_kwargs["condition"] = condition
 
             decorator = decorator_fabric(self, **decor_kwargs)(func)
-            thunder_protection: Callable[[DecoratedFunc], DecoratedFunc] = _skip_thunder_protection
+            if lock:
+                decorator = decorators.locked(
+                    backend=self,  # type: ignore[arg-type]
+                    key=decor_kwargs.get("key"),
+                    ttl=decor_kwargs["ttl"],
+                    wait=True,
+                    check_interval=lock_check_interval,
+                )(decorator)
             if protected:
-                thunder_protection = decorators.thunder_protection(key=decor_kwargs.get("key"))
+                decorator = decorators.thunder_protection(key=decor_kwargs.get("key"))(decorator)
 
             @wraps(func)
             async def _call(*args, **kwargs):
                 self._check_setup()
                 if self.is_full_disable:
                     return await func(*args, **kwargs)
-                if lock:
-                    _locked = decorators.locked(
-                        backend=self,
-                        key=decor_kwargs.get("key"),
-                        ttl=decor_kwargs["ttl"],
-                        wait=True,
-                        check_interval=lock_check_interval,
-                    )
-                    return await thunder_protection(_locked(decorator))(*args, **kwargs)
-                else:
-                    return await thunder_protection(decorator)(*args, **kwargs)
+                return await decorator(*args, **kwargs)
+
+            shared = _get_shared_key_info(decorator)
+            if shared is not None:
+                base_template, inner_caller = shared
+
+                async def _call_with_base_key(base_key, args, kwargs):
+                    self._check_setup()
+                    if self.is_full_disable:
+                        return await func(*args, **kwargs)
+                    return await inner_caller(base_key, args, kwargs)
+
+                _attach_shared_key_caller(_call, base_template, _call_with_base_key)
 
             return _call  # type: ignore[return-value]
 
