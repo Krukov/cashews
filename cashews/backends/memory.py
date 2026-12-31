@@ -232,6 +232,18 @@ class Memory(Backend):
         return await self._key_exist(key)
 
     async def unlock(self, key: Key, value: Value) -> bool:
+        entry = self.store.get(key)
+        if entry is None:
+            return False
+        current = await self._get(key, default=_missed)
+        # Decoding can await a custom serializer. Only remove the exact
+        # entry we checked, not a lock reacquired while decoding.
+        if current is _missed or current != value or self.store.get(key) is not entry:
+            return False
+        expire_at, _ = entry
+        if expire_at is not None and expire_at < time.time():
+            await self._delete(key)
+            return False
         return await self._delete(key)
 
     async def get_size(self, key: Key) -> int:
