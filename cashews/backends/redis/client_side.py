@@ -351,8 +351,7 @@ class BcastClientSide(Redis):
             del self._listen_task
             self._listen_task = None
         if self._listen_client is not None:
-            await self._listen_client.close()
-            await self._listen_client.connection_pool.disconnect()
+            await self._close_client(self._listen_client)
             self._listen_client = None
         await super().close()
 

@@ -413,9 +413,13 @@ class _Redis(Backend):
         )
         return sum(sizes)
 
+    async def _close_client(self, client) -> None:
+        close = getattr(client, "aclose", None) or client.close
+        await close()
+        if not self._is_cluster and not getattr(client, "auto_close_connection_pool", False):
+            await client.connection_pool.disconnect()
+
     async def close(self):
         if self.__is_init and self._client:
-            await self._client.close()
-            if not self._is_cluster:
-                await self._client.connection_pool.disconnect()
+            await self._close_client(self._client)
         self.__is_init = False

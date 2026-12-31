@@ -119,3 +119,54 @@ async def test_issue_422():
             return "B"
 
     assert await A.test(0) != await B.test(0)
+
+
+async def test_issue_456_redis_pool_disconnected_once():
+    """Ensure Redis connection pools are disconnected exactly once on shutdown."""
+    from unittest.mock import AsyncMock
+
+    from cashews.backends.redis.backend import _Redis
+    from cashews.backends.redis.client_side import BcastClientSide
+
+    # Modern redis-py path: client created via from_pool owns the pool
+    backend = _Redis("redis://localhost:6379")
+    client = backend._create_client(**backend._kwargs)
+    assert getattr(client, "auto_close_connection_pool", False) is True
+    disconnect_spy = AsyncMock(wraps=client.connection_pool.disconnect)
+    client.connection_pool.disconnect = disconnect_spy
+    backend._client = client
+    backend._Redis__is_init = True
+
+    await backend.close()
+    assert disconnect_spy.await_count == 1
+
+    # Legacy construction path (connection_pool passed directly, auto_close_connection_pool=False)
+    legacy_backend = _Redis("redis://localhost:6379")
+    pool = legacy_backend._pool_class.from_url("redis://localhost:6379", **legacy_backend._kwargs)
+    legacy_client = legacy_backend._client_class(connection_pool=pool)
+    assert getattr(legacy_client, "auto_close_connection_pool", False) is False
+    legacy_disconnect_spy = AsyncMock(wraps=pool.disconnect)
+    pool.disconnect = legacy_disconnect_spy
+    legacy_backend._client = legacy_client
+    legacy_backend._Redis__is_init = True
+
+    await legacy_backend.close()
+    assert legacy_disconnect_spy.await_count == 1
+
+    # Client-side listener client also disconnects its pool exactly once
+    bcast = BcastClientSide("redis://localhost:6379")
+    await bcast._local_cache.init()
+    await bcast._recently_update.init()
+    main_client = bcast._create_client(**bcast._kwargs)
+    listen_client = bcast._create_client(**bcast._kwargs)
+    main_disconnect = AsyncMock(wraps=main_client.connection_pool.disconnect)
+    listen_disconnect = AsyncMock(wraps=listen_client.connection_pool.disconnect)
+    main_client.connection_pool.disconnect = main_disconnect
+    listen_client.connection_pool.disconnect = listen_disconnect
+    bcast._client = main_client
+    bcast._Redis__is_init = True
+    bcast._listen_client = listen_client
+
+    await bcast.close()
+    assert main_disconnect.await_count == 1
+    assert listen_disconnect.await_count == 1
