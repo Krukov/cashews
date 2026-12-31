@@ -178,11 +178,13 @@ def _get_call_values(func: Callable, args: Args, kwargs: Kwargs):
     return result
 
 
-def _can_prepend_prefix(prefix: str) -> bool:
-    return "{" not in prefix and "}" not in prefix
+def _can_prepend_prefix(prefix: str | None) -> bool:
+    if not prefix:
+        return True
+    return isinstance(prefix, str) and "{" not in prefix and "}" not in prefix
 
 
-def _apply_key_prefix(key: Key, prefix: str) -> Key:
+def _apply_key_prefix(key: Key, prefix: str | None) -> Key:
     if prefix:
         return f"{prefix}:{key}"
     return key
@@ -198,11 +200,20 @@ def _attach_shared_key_caller(
 
 
 def _get_shared_key_info(func: Callable[..., Any]) -> tuple[KeyOrTemplate, SharedKeyCaller] | None:
-    shared = getattr(func, _SHARED_KEY_ATTR, None)
-    if shared is None:
+    func_dict = getattr(func, "__dict__", None)
+    if isinstance(func_dict, dict):
+        shared = func_dict.get(_SHARED_KEY_ATTR)
+    else:
+        shared = getattr(func, _SHARED_KEY_ATTR, None)
+    if not isinstance(shared, tuple) or len(shared) != 3:
         return None
     owner_ref, base_template, caller = shared
-    if owner_ref() is func:
+    if (
+        isinstance(owner_ref, weakref.ReferenceType)
+        and owner_ref() is func
+        and isinstance(base_template, str)
+        and callable(caller)
+    ):
         return base_template, caller
     return None
 

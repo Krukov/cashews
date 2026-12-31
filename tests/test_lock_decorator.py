@@ -1,6 +1,6 @@
 import asyncio
 import importlib
-from unittest.mock import ANY, Mock
+from unittest.mock import ANY, AsyncMock, Mock
 
 import pytest
 
@@ -222,3 +222,57 @@ async def test_thunder_locked_cache_memory_stack_counts_and_distinct_keys(monkey
         assert rendered == ["tp:9", "lock:lk:9"]
     finally:
         await backend.close()
+
+
+async def test_locked_and_thunder_support_mocks_and_falsy_prefix(cache, target, monkeypatch):
+    rendered = _spy_get_cache_key(monkeypatch)
+
+    async_mock = AsyncMock(return_value="from-async-mock")
+    locked_async = cache.locked(ttl=5, key="mock:async")(async_mock)
+    assert await locked_async() == "from-async-mock"
+    async_mock.assert_awaited_once()
+    target.set_lock.assert_called_once_with(key="locked:mock:async", value=ANY, expire=5)
+
+    target.reset_mock()
+    rendered.clear()
+
+    async def _impl():
+        return "from-mock"
+
+    plain_mock = Mock(side_effect=_impl)
+    thunder_mock = decorators.thunder_protection(key="mock:plain")(plain_mock)
+    assert await thunder_mock() == "from-mock"
+    plain_mock.assert_called_once()
+    assert rendered == ["mock:plain"]
+
+    async def malformed_attr_func():
+        return "malformed"
+
+    malformed_attr_func._cashews_shared_key = ("not-a-weakref", "mock:bad", lambda *_: None)
+    assert await decorators.thunder_protection(key="mock:bad")(malformed_attr_func)() == "malformed"
+
+    class _SlottedDynamicAttrCallable:
+        __slots__ = ()
+
+        def __getattr__(self, name):
+            if name.startswith("__") and name.endswith("__"):
+                raise AttributeError(name)
+            return object()
+
+        async def __call__(self):
+            return "from-slotted"
+
+    assert await decorators.thunder_protection(key="mock:slotted")(_SlottedDynamicAttrCallable())() == "from-slotted"
+
+    target.reset_mock()
+    rendered.clear()
+
+    @cache.locked(ttl=5, key="test:{item}", prefix=None)
+    @cache(ttl=5, key="test:{item}", prefix="val", protected=False)
+    async def none_prefix_func(item):
+        return f"val:{item}"
+
+    assert await none_prefix_func(42) == "val:42"
+    assert rendered == ["test:42"]
+    target.set_lock.assert_called_once_with(key="test:42", value=ANY, expire=5)
+    target.set.assert_called_once_with(key="val:test:42", value="val:42", expire=5, exist=None)

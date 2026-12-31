@@ -740,3 +740,29 @@ async def test_cache_lock_preserves_intermediate_wraps_decorator(cache: Cache, m
     rendered.clear()
     assert await flaky(42) == "ok:42"
     assert rendered == ["retry:42"]
+
+
+async def test_cache_lock_falsy_none_prefix_preserved(cache: Cache, target: Mock, monkeypatch):
+    rendered = _spy_get_cache_key(monkeypatch)
+    calls = Mock()
+
+    @cache(ttl=5, key="test:{item}", prefix=None, lock=True)
+    async def func(item):
+        calls(item)
+        return f"val:{item}"
+
+    assert await func(42) == "val:42"
+    assert rendered == ["test:42"]
+    assert calls.call_count == 1
+    target.set_lock.assert_called_once_with(key="lock:test:42", value=ANY, expire=5)
+    target.set.assert_called_once_with(key="test:42", value="val:42", expire=5, exist=None)
+
+    rendered.clear()
+    target.reset_mock()
+
+    assert await func(42) == "val:42"
+    assert rendered == ["test:42"]
+    assert calls.call_count == 1
+    target.set_lock.assert_called_once_with(key="lock:test:42", value=ANY, expire=5)
+    target.get.assert_called_once_with(key="test:42", default=ANY)
+    target.set.assert_not_called()
